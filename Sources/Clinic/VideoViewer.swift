@@ -54,8 +54,26 @@ enum VideoFile {
 final class VideoPlayerView: AVPlayerView {
     private(set) var path: String?
     var onCommand: ((ImageCommand) -> Void)?
+    var onKeyboard: ((Bool) -> Void)?
 
     override var acceptsFirstResponder: Bool { true }
+
+    override func becomeFirstResponder() -> Bool {
+        let took = super.becomeFirstResponder()
+        if took { onKeyboard?(true) }
+        return took
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let gave = super.resignFirstResponder()
+        if gave { onKeyboard?(false) }
+        return gave
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil, window?.firstResponder === self { onKeyboard?(false) }
+        super.viewWillMove(toWindow: newWindow)
+    }
 
     func load(_ path: String) {
         guard path != self.path else { return }
@@ -79,9 +97,13 @@ final class VideoPlayerView: AVPlayerView {
 
     override func keyDown(with event: NSEvent) {
         if let key = event.specialKey {
+            if event.modifierFlags.contains(.shift), key == .upArrow || key == .downArrow {
+                onCommand?(.extend(key == .upArrow ? -1 : 1))
+                return
+            }
             if key == .upArrow { onCommand?(.step(-1)); return }
             if key == .downArrow { onCommand?(.step(1)); return }
-            if event.modifierFlags.contains(.command), key == .delete || key == .backspace {
+            if ImageCommand.isRemoveKey(event) {
                 onCommand?(.remove)
                 return
             }
@@ -91,6 +113,8 @@ final class VideoPlayerView: AVPlayerView {
     }
 
     @objc func copy(_ sender: Any?) { onCommand?(.copy) }
+    @objc override func selectAll(_ sender: Any?) { onCommand?(.selectAll) }
+    @objc func delete(_ sender: Any?) { onCommand?(.remove) }
 }
 
 struct VideoCanvas: NSViewRepresentable {
@@ -109,7 +133,8 @@ struct VideoCanvas: NSViewRepresentable {
     }
 
     func updateNSView(_ view: VideoPlayerView, context: Context) {
-        model.keyView = view
+        model.viewerUpdated(view, path: path)
+        view.onKeyboard = { [weak model] in model?.setKeyboard($0) }
         view.onCommand = onCommand
         view.load(path)
     }

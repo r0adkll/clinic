@@ -22,6 +22,19 @@ enum ImageCommand {
     case remove
     /// ±1 through the gallery.
     case step(Int)
+    /// ⇧↑ / ⇧↓: grow or shrink the selection by one row (ADR-236).
+    case extend(Int)
+    /// ⌘A, and Edit ▸ Select All.
+    case selectAll
+    /// Empty the pane: every item, not only those picked (ADR-236).
+    case clearAll
+
+    /// ⌫, ⌦ or ⌘⌫ (ADR-236). Finder's ⌘⌫ alone was the key until then, but a reader removing a
+    /// screenshot reaches for the Delete key as they do in Photos, and nothing else in the pane uses it.
+    static func isRemoveKey(_ event: NSEvent) -> Bool {
+        guard let key = event.specialKey, key == .delete || key == .backspace || key == .deleteForward else { return false }
+        return event.modifierFlags.isDisjoint(with: [.shift, .control, .option])
+    }
 }
 
 // MARK: - Preferences
@@ -339,6 +352,26 @@ private final class ImageCanvas: NSView {
 
     // MARK: Keys
 
+    /// Whether the pane holds the keyboard is drawn in its list: the selection is accent-coloured
+    /// only while keys reach here (ADR-236).
+    override func becomeFirstResponder() -> Bool {
+        let took = super.becomeFirstResponder()
+        if took { zoomView?.onKeyboard?(true) }
+        return took
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let gave = super.resignFirstResponder()
+        if gave { zoomView?.onKeyboard?(false) }
+        return gave
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        // Leaving the window does not resign first responder; it just stops being one.
+        if newWindow == nil, window?.firstResponder === self { zoomView?.onKeyboard?(false) }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
     override func keyDown(with event: NSEvent) {
         guard let zoomView else { return super.keyDown(with: event) }
         // Arrows walk the gallery rather than nudging the image about. Panning already has three
@@ -349,12 +382,16 @@ private final class ImageCanvas: NSView {
         // in every player on the Mac (ADR-174); ↑ / ↓ still walk the gallery and ⌘Y still previews.
         let plays = zoomView.isAnimated
         if let key = event.specialKey {
+            if event.modifierFlags.contains(.shift), key == .upArrow || key == .downArrow {
+                zoomView.onCommand?(.extend(key == .upArrow ? -1 : 1))
+                return
+            }
             if plays, key == .leftArrow { zoomView.stepFrame(-1); return }
             if plays, key == .rightArrow { zoomView.stepFrame(1); return }
             if key == .upArrow || key == .leftArrow { zoomView.onStep?(-1); return }
             if key == .downArrow || key == .rightArrow { zoomView.onStep?(1); return }
         }
-        if event.modifierFlags.contains(.command), event.specialKey == .delete || event.specialKey == .backspace {
+        if ImageCommand.isRemoveKey(event) {
             zoomView.onCommand?(.remove)
             return
         }
@@ -374,6 +411,10 @@ private final class ImageCanvas: NSView {
     /// viewer has the keyboard. Implementing the action is also what *enables* that menu item;
     /// without it the item is grey and says the shortcut does nothing.
     @objc func copy(_ sender: Any?) { zoomView?.onCommand?(.copy) }
+    /// ⌘A selects every row in the list, as it does in Finder (ADR-236).
+    @objc override func selectAll(_ sender: Any?) { zoomView?.onCommand?(.selectAll) }
+    /// Edit ▸ Delete, and ⌘⌫ when it arrives as the action rather than as a key (ADR-236).
+    @objc func delete(_ sender: Any?) { zoomView?.onCommand?(.remove) }
 
 }
 
@@ -413,6 +454,8 @@ final class ImageZoomView: NSScrollView {
     var onStep: ((Int) -> Void)?
     /// Space, return, ⌘C, ⌘⌫ — the verbs the pane, not the viewer, carries out.
     var onCommand: ((ImageCommand) -> Void)?
+    /// The canvas took or lost the keyboard (ADR-236).
+    var onKeyboard: ((Bool) -> Void)?
 
     private let canvas = ImageCanvas()
     private(set) var animation: ImageAnimation?
@@ -667,9 +710,16 @@ final class ImageZoomModel {
     fileprivate(set) var frames = 1
     fileprivate(set) var frame = 0
     fileprivate(set) var isPlaying = false
+    /// True while the viewer — canvas or player — holds the keyboard, so the list can draw its
+    /// selection as Finder does: accent when keys go to it, grey when they go somewhere else (ADR-236).
+    private(set) var hasKeyboard = false
     @ObservationIgnored fileprivate weak var view: ImageZoomView?
     /// Whatever takes the pane's keyboard: the image canvas, or a video's player (ADR-174).
-    @ObservationIgnored weak var keyView: NSView?
+    @ObservationIgnored private(set) weak var keyView: NSView?
+    /// The file `keyView` is showing.
+    @ObservationIgnored private var keyPath: String?
+    /// A file whose viewer should take the keyboard as soon as it is up (ADR-236).
+    @ObservationIgnored private var pendingFocus: String?
 
     var isAnimated: Bool { frames > 1 }
 
@@ -691,9 +741,36 @@ final class ImageZoomModel {
     /// the pane's one responder**, because SwiftUI's `.onKeyPress` never sees a command chord — a
     /// focusable list handled ↑/↓/space/return and silently dropped ⌘C and ⌘⌫ (measured 2026-09-10),
     /// and one keyboard that answers every key beats two that each answer some.
-    func focusViewer() {
-        guard let keyView else { return }
-        keyView.window?.makeFirstResponder(keyView)
+    ///
+    /// `path` is the file about to be shown. Until its viewer is up the keyboard is only promised:
+    /// a click from a video to an image swaps the player for the canvas, and focusing whatever was
+    /// there handed the keyboard to a view about to leave the window, so ⌫ then reached nothing
+    /// (ADR-236). The viewer that comes up showing `path` claims it in `viewerUpdated`.
+    func focusViewer(showing path: String? = nil) {
+        if let path, path != keyPath {
+            pendingFocus = path
+        } else {
+            focusNow()
+        }
+    }
+
+    /// Called by the image canvas and the video player each time SwiftUI updates them.
+    func viewerUpdated(_ view: NSView, path: String) {
+        keyView = view
+        keyPath = path
+        guard pendingFocus == path else { return }
+        pendingFocus = nil
+        // Next turn: a view made in this update is not in its window yet.
+        DispatchQueue.main.async { [weak self] in self?.focusNow() }
+    }
+
+    private func focusNow() {
+        guard let keyView, let window = keyView.window, window.firstResponder !== keyView else { return }
+        window.makeFirstResponder(keyView)
+    }
+
+    func setKeyboard(_ held: Bool) {
+        if hasKeyboard != held { hasKeyboard = held }
     }
     func togglePlayback() { view?.togglePlayback() }
     func stepFrame(_ delta: Int) { view?.stepFrame(delta) }
@@ -723,7 +800,8 @@ struct ImageZoomCanvas: NSViewRepresentable {
 
     func updateNSView(_ view: ImageZoomView, context: Context) {
         model.view = view
-        model.keyView = view.documentView
+        if let canvas = view.documentView { model.viewerUpdated(canvas, path: key) }
+        view.onKeyboard = { [weak model] in model?.setKeyboard($0) }
         view.onStep = onStep
         view.onCommand = onCommand
         view.show(image: image, pixels: pixels, key: key, animated: animated)

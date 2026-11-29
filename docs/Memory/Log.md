@@ -5740,3 +5740,26 @@ a table to the C enum in a test.*
 
 *A notarytool 403 that mentions an agreement means the account, not the stored credentials. Sign at
 developer.apple.com and wait a few minutes.*
+
+## 2026-11-29 — The Media pane selects several and clears (ADR-236)
+- **Asked:** pick several items in the Media pane and act on them, find out why the delete shortcut fails, and add
+  a way to clear the pane.
+- **Did:** ⌘-click, ⇧-click, ⇧↑/⇧↓ and ⌘A pick rows (`ImageGallery.pickedIds`, `targets(in:)`). Remove, Copy, Copy
+  Path, Quick Look, Open in Window and Reveal act on all picked rows, and the header shows an "N selected" chip. ⌫
+  and ⌦ remove as well as ⌘⌫. Clear All has a trash button and menu items, behind a confirmation. Picked rows are
+  accent only while the viewer holds the keyboard, grey otherwise. `focusViewer(showing:)` promises the keyboard to
+  the viewer of the file being shown.
+- **Found:** on `main`, ⌘⌫ worked whenever the viewer held the keyboard. Two things made it look broken. The
+  selection was drawn in accent while the keyboard was in the terminal, which Ghostty binds ⌘⌫ to "delete line".
+  And a click from a video row to an image row focused the player just before it was torn down, so ⌫ reached
+  nothing. `NSApp.currentEvent` inside a SwiftUI button action did not carry a synthetic ⌘-click's modifiers;
+  `TapGesture().modifiers` does.
+- **Checked:** in Clinic Dev with an uncommitted in-app probe that replays keys and clicks through
+  `NSApp.sendEvent` (CGEvent posting is denied: the host Clinic's signature doesn't match its Post Event grant).
+  Multi-select, removal of the picked rows, neighbour selection, both video/image directions, repeated ⌫, and Clear
+  All all passed. **Not checked:** ⌘A and ⌦ in a key window (they arrive through Edit-menu items, which target the
+  key window), and the grey unfocused selection on screen.
+
+*To test keyboard paths in Clinic Dev without event-posting rights, add a temporary distributed-notification probe
+that builds `NSEvent`s and walks `window.performKeyEquivalent` → `mainMenu.performKeyEquivalent` → `window.sendEvent`.
+It also shows which layer took the key.*

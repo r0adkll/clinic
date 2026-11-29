@@ -121,7 +121,7 @@ private struct MediaWindowContent: View {
             switch command {
             case .copy: ImageClipboard.copy(path)
             case .quickLook: ImageQuickLook.shared.toggle(paths: [path], showing: path)
-            case .openWindow, .remove, .step: break
+            case .openWindow, .remove, .step, .extend, .selectAll, .clearAll: break
             }
         }
     }
