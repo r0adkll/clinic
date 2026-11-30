@@ -39,6 +39,9 @@ public struct ClinicState: Codable, Sendable, Equatable {
     public var attachedPullRequests: [SessionID: [PullRequestRef]] = [:]
     /// The run configuration ⌘R starts, per project (ADR-122). Never written into the repo's run.json.
     public var runSelectionByProject: [String: String] = [:]
+    /// The option values last picked in the Run sheet (ADR-237): project → configuration id → option id →
+    /// value. Shared by the project's worktrees, never written into the repo.
+    public var runOptionsByProject: [String: [String: [String: RunOptionValue]]] = [:]
     /// Which Open In target a project opens in, by project path, overriding the global default
     /// (ADR-147). Personal to this Mac: the value is an app's path, which a teammate may not have.
     public var openInByProject: [String: String] = [:]
@@ -144,7 +147,7 @@ public struct ClinicState: Codable, Sendable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case version, manualNames, favorites, archived, projectOrder, projectsAddedAt, lastModelByProject, lastWorktreeByProject, worktreeBaseByProject, selectedSessionId, windowFrame, mutedSessions, ownedSessions, removedProjects, attachments, collapsedProjects, automations, taskSources, workItemLinks, attachedPullRequests, runSelectionByProject, trustedRunCommands, runDeviceByProject, watchedPullRequests, grillRounds, openInByProject, parents, collapsedSessions, reports, childReporting, soundPacks, projectGroups, collapsedGroups
+        case version, manualNames, favorites, archived, projectOrder, projectsAddedAt, lastModelByProject, lastWorktreeByProject, worktreeBaseByProject, selectedSessionId, windowFrame, mutedSessions, ownedSessions, removedProjects, attachments, collapsedProjects, automations, taskSources, workItemLinks, attachedPullRequests, runSelectionByProject, runOptionsByProject, trustedRunCommands, runDeviceByProject, watchedPullRequests, grillRounds, openInByProject, parents, collapsedSessions, reports, childReporting, soundPacks, projectGroups, collapsedGroups
     }
 
     /// Tolerant decoding so state files written by older builds keep loading when fields are added.
@@ -173,6 +176,7 @@ public struct ClinicState: Codable, Sendable, Equatable {
         workItemLinks = (try? c.decodeIfPresent([SessionID: [WorkItemRef]].self, forKey: .workItemLinks)) ?? [:]
         attachedPullRequests = (try? c.decodeIfPresent([SessionID: [PullRequestRef]].self, forKey: .attachedPullRequests)) ?? [:]
         runSelectionByProject = (try? c.decodeIfPresent([String: String].self, forKey: .runSelectionByProject)) ?? [:]
+        runOptionsByProject = (try? c.decodeIfPresent([String: [String: [String: RunOptionValue]]].self, forKey: .runOptionsByProject)) ?? [:]
         openInByProject = (try? c.decodeIfPresent([String: String].self, forKey: .openInByProject)) ?? [:]
         trustedRunCommands = (try? c.decodeIfPresent(Set<String>.self, forKey: .trustedRunCommands)) ?? []
         runDeviceByProject = (try? c.decodeIfPresent([String: [String: String]].self, forKey: .runDeviceByProject)) ?? [:]

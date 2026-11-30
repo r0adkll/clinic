@@ -129,7 +129,11 @@ public enum RunStatus: Equatable, Sendable {
 public enum RunTrust {
     public static func fingerprint(_ config: RunConfiguration) -> String {
         let env = (config.env ?? [:]).sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "\u{1F}")
-        let material = [config.command ?? "", normalized(config.directory), env].joined(separator: "\u{1E}")
+        var parts = [config.command ?? "", normalized(config.directory), env]
+        // Options join the material only when there are some, so every fingerprint recorded before
+        // ADR-237 still matches its configuration.
+        if let options = config.options, !options.isEmpty { parts.append(RunOptions.trustMaterial(options)) }
+        let material = parts.joined(separator: "\u{1E}")
         return SHA256.hash(data: Data(material.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -186,6 +190,18 @@ public enum RunPrompts {
     <applicationId> 1`, and an iOS run builds with `-destination "id=$SIMULATOR_UDID"`, then runs \
     `xcrun simctl install "$SIMULATOR_UDID" <path to .app>` and `xcrun simctl launch \
     "$SIMULATOR_UDID" <bundle id>`.
+
+    Options: when several configurations differ only by a flag or two, write one with `options` \
+    instead, and put `{{id}}` in its command where each value goes. I pick the values in a sheet \
+    before each run, and Clinic remembers them. Types: `choice` (`choices` are strings, or \
+    `{ "label": "Shop", "value": "--screen=shop" }`; a value is inserted as written, so it may be \
+    several arguments or empty), `multi` (the same, any number picked, joined by spaces), `boolean` \
+    (inserts `ifTrue` when on and `ifFalse`, or nothing, when off) and `text` (inserted quoted as \
+    one argument). `default` is a choice's value, a bool, a text or a list. For example \
+    `"command": "godot --path . -- {{screen}} {{autoplay}}", "options": [{ "id": "screen", \
+    "label": "Screen", "type": "choice", "choices": [{ "label": "Title", "value": "" }, \
+    { "label": "Shop", "value": "--screen=shop" }] }, { "id": "autoplay", "label": "Autoplay", \
+    "type": "boolean", "ifTrue": "--autoplay" }]`.
 
     Check that each task or target exists without starting long builds, and don't commit the file.
     """

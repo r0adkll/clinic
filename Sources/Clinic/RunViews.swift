@@ -14,9 +14,10 @@ struct RunContext {
     var projectName: String { (projectPath as NSString).lastPathComponent }
 }
 
-/// What a Run sheet is for: the editor, the IDE import, or ⌃⌘R's picker.
+/// What a Run sheet is for: the editor, the IDE import, ⌃⌘R's picker, or a configuration's options
+/// before it runs (ADR-237).
 struct RunSheetRequest: Identifiable {
-    enum Mode { case edit, importIDE, choose }
+    enum Mode { case edit, importIDE, choose, options(configId: String) }
     let id = UUID()
     let mode: Mode
     let checkout: String
@@ -41,19 +42,42 @@ extension TabStore {
     }
 
     /// ⌘R: runs (or restarts) the selected configuration; with nothing configured, opens the picker.
-    func runSelectedConfiguration() {
+    /// `ask: false` is ⌃⌥⌘R, *Run with Last Options* (ADR-237).
+    func runSelectedConfiguration(ask: Bool = true) {
         guard let ctx = runContext() else { return }
         guard let config = runs.selectedConfiguration(projectPath: ctx.projectPath, in: ctx.file) else {
             showRunSheet(.choose, context: ctx); return
         }
-        run(config, in: ctx)
+        run(config, in: ctx, ask: ask)
     }
 
     /// Starts `config` in the context's checkout, with its pane in the context's tab. From the project menu
     /// with no session in that checkout it runs without a pane (there are no shell tabs to host one,
     /// ADR-221); the toolbar's pill reports it, and any session in the checkout can show it.
-    func run(_ config: RunConfiguration, in ctx: RunContext, byUser: Bool = true) {
-        runs.start(config, file: ctx.file, checkout: ctx.checkout, projectPath: ctx.projectPath, from: ctx.tab, byUser: byUser)
+    ///
+    /// A configuration with options (or a compound whose members have some) opens the options sheet
+    /// first, filled in from last time (ADR-237). Holding ⌥, or `ask: false`, skips the sheet and runs
+    /// with the last values picked.
+    func run(_ config: RunConfiguration, in ctx: RunContext, byUser: Bool = true, ask: Bool = true) {
+        let withOptions = optionMembers(of: config, in: ctx)
+        if byUser, ask, !withOptions.isEmpty, !NSEvent.modifierFlags.contains(.option) {
+            showRunSheet(.options(configId: config.id), context: ctx); return
+        }
+        let options = Dictionary(withOptions.map { ($0.id, runs.rememberedOptions($0, projectPath: ctx.projectPath)) }) { a, _ in a }
+        runs.start(config, file: ctx.file, checkout: ctx.checkout, projectPath: ctx.projectPath, from: ctx.tab, byUser: byUser, options: options)
+    }
+
+    /// Runs `config` with the values picked in the options sheet, and remembers them for next time.
+    func run(_ config: RunConfiguration, in ctx: RunContext, options: [String: [String: RunOptionValue]]) {
+        for member in optionMembers(of: config, in: ctx) {
+            runs.rememberOptions(options[member.id] ?? [:], for: member, projectPath: ctx.projectPath)
+        }
+        runs.start(config, file: ctx.file, checkout: ctx.checkout, projectPath: ctx.projectPath, from: ctx.tab, byUser: true, options: options)
+    }
+
+    /// The configurations a run of `config` starts that take options: itself, or a compound's members.
+    func optionMembers(of config: RunConfiguration, in ctx: RunContext) -> [RunConfiguration] {
+        (ctx.file?.members(of: config) ?? [config]).filter(\.hasOptions)
     }
 
     /// ⌃⌘.: stops the selected configuration's run (every member, for a compound).
@@ -192,6 +216,19 @@ struct RunPaneHeader: View {
                     .background(Color.primary.opacity(0.06), in: Capsule())
                     .help(device.detail.map { "\(device.name) · \($0)" } ?? device.name)
             }
+            if let summary = run.optionSummary {
+                // The values this run was started with (ADR-237); Restart reuses them.
+                Label(summary, systemImage: "slider.horizontal.3")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.horizontal, 6)
+                    .frame(height: 18)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+                    .help(summary + "\n" + run.command)
+                    .layoutPriority(-1)
+            }
             Spacer(minLength: 8)
             status
             Divider().frame(height: 14).padding(.horizontal, 3)
@@ -326,7 +363,7 @@ struct RunToolbarControl: View {
             ?? config.flatMap { tabs.runs.run(of: $0, checkout: checkout) }
             ?? members.first.flatMap { tabs.runs.run(of: $0, checkout: checkout) }
         HStack(spacing: 6) {
-            ToolbarSplitButton(help: help(config: config, run: run),
+            ToolbarSplitButton(help: help(config: config, run: run, ctx: ctx),
                                choicesHelp: "Choose what ⌘R runs, set up or edit configurations", smokeId: "run") {
                 primary(ctx: ctx, config: config)
             } label: {
@@ -373,10 +410,15 @@ struct RunToolbarControl: View {
         if let config { tabs.run(config, in: ctx) } else { tabs.showRunSheet(.edit, context: ctx) }
     }
 
-    private func help(config: RunConfiguration?, run: Run?) -> String {
+    private func help(config: RunConfiguration?, run: Run?, ctx: RunContext?) -> String {
         guard let config else { return "Set up run configurations for this project" }
         let verb = run?.status.isRunning == true ? "Restart " : "Run "
-        return verb + config.name + (config.command.map { " — " + $0 } ?? "") + bindings.hint(.run)
+        let base = verb + config.name + (config.command.map { " — " + $0 } ?? "") + bindings.hint(.run)
+        // With options, the values it will open with (ADR-237): this run's, else the last ones picked.
+        guard config.hasOptions, let ctx else { return base }
+        let values = run?.config.id == config.id ? run?.optionValues : nil
+        let summary = RunOptions.summary(config, values: values ?? tabs.runs.rememberedOptions(config, projectPath: ctx.projectPath))
+        return base + "\n" + (summary ?? "No options set") + " · ⌥-click to run without asking"
     }
 }
 
@@ -546,8 +588,12 @@ struct RunCommandItems: View {
     var body: some View {
         let ctx = tabs.runContext()
         let config = ctx.flatMap { tabs.runs.selectedConfiguration(projectPath: $0.projectPath, in: $0.file) }
-        Button(config.map { "Run \($0.name)" } ?? "Run") { tabs.runSelectedConfiguration() }
-            .keyboardShortcut(key(.run)).disabled(ctx == nil)
+        // An ellipsis when the run asks for its options first, like any menu item that opens a sheet.
+        let asks = ctx.flatMap { c in config.map { !tabs.optionMembers(of: $0, in: c).isEmpty } } ?? false
+        Button(config.map { "Run \($0.name)" + (asks ? "…" : "") } ?? "Run") { tabs.runSelectedConfiguration() }
+        .keyboardShortcut(key(.run)).disabled(ctx == nil)
+        Button("Run with Last Options") { tabs.runSelectedConfiguration(ask: false) }
+            .keyboardShortcut(key(.runWithLastOptions)).disabled(!asks)
         Button("Stop") { tabs.stopSelectedRun() }
             .keyboardShortcut(key(.stopRun)).disabled(!tabs.canStopSelectedRun)
         Button("Choose Configuration…") { if let ctx { tabs.showRunSheet(.choose, context: ctx) } }

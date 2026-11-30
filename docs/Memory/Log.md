@@ -5763,3 +5763,39 @@ developer.apple.com and wait a few minutes.*
 *To test keyboard paths in Clinic Dev without event-posting rights, add a temporary distributed-notification probe
 that builds `NSEvent`s and walks `window.performKeyEquivalent` → `mainMenu.performKeyEquivalent` → `window.sendEvent`.
 It also shows which layer took the key.*
+
+## 2026-11-30 — Run configurations take options (ADR-237)
+- **Asked:** let a run configuration take flags (single choice, boolean and so on), pick them in a dialog before each
+  run, and remember the last values.
+- **Decided** in one Grill round. The user accepted every recommendation and added multi-choice:
+  - `{{name}}` placeholders that Clinic fills in;
+  - choice, boolean, text and multi;
+  - a sheet on every UI run, with ⌥ to skip it;
+  - values remembered per project in `state.json`;
+  - `run(name, options?)` for Claude;
+  - the template and option definitions hashed for trust;
+  - an Options section in the editor, and a chip in the pane header.
+- **Did:**
+  - `RunOptions` in ClinicCore: validation, defaults, `resolve`, the environment, placeholders, the summary, and
+    POSIX and fish quoting.
+  - `RunOptionsSheet`, the `.options` sheet mode, `Run.optionValues` and `resolvedCommand`, and remembering values.
+  - The editor's Options cards, the MCP option handling, *Run with Last Options*, the pane-header chip and the pill
+    tooltip.
+  - A section on options in the set-up prompt.
+- **Found:**
+  - ⌥⌘R, the chord the round named for skipping the sheet, is already Replay Session (ADR-073). *Run with Last
+    Options* takes ⌃⌥⌘R instead.
+  - fish never word-splits variables, which is why env vars alone can't carry flags. Typed text needs fish's own
+    single-quote escaping (`\\`, `\'`).
+  - The argument domain drops a launch argument that starts with `{`, because it fails to parse it as a property
+    list, so the smoke key uses `k=v;k=v`.
+- **Checked:**
+  - `swift test`: 762 pass, 13 of them new. `make build` succeeds.
+  - In Clinic Dev with `SHELL` set to fish, on a throwaway project: the sheet rendered and its preview used fish
+    quoting. The run received multi-word choices as separate arguments, no arguments for empty options, and a text
+    with `'` and `\` as one exact argument. `CLINIC_OPTION_*` was set, the values were remembered, and the header
+    chip showed.
+  - **Not checked on screen:** ⌥-click, the editor's Options section, a compound's sheet, and the MCP `options`
+    argument from a live session.
+
+*fish-aware quoting matters for anything Clinic types into the user's shell: its single quotes are not POSIX's.*

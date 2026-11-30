@@ -270,7 +270,7 @@ final class MCPToolService {
                 let device = config.device.map { p in
                     " Installs onto " + (runs.devices.chosen(p, projectPath: ctx.projectPath).map { "\($0.name)\($0.isRunning ? "" : ", which Clinic boots first")" } ?? "a \(p.title) the user picks") + "."
                 } ?? ""
-                return "- \(config.name) [id: \(config.id)]: \(what). \(state)\(device)\(trusted)"
+                return "- \(config.name) [id: \(config.id)]: \(what). \(state)\(device)\(trusted)" + optionLines(config, ctx: ctx)
             }
             return MCPToolSpec.textResult("Run configurations in \(ctx.checkout):\n" + lines.joined(separator: "\n"))
 
@@ -279,7 +279,13 @@ final class MCPToolService {
             guard runs.isTrusted(config, in: file) else {
                 return MCPToolSpec.textResult("The user hasn't run or saved “\(config.name)” in Clinic yet, so Clinic won't run it for you. Ask them to run it once from Clinic's Run menu (or save it in Edit Configurations).", isError: true)
             }
-            let started = runs.start(config, file: file, checkout: ctx.checkout, projectPath: ctx.projectPath, from: tab, byUser: false, front: false)
+            let options: [String: [String: RunOptionValue]]
+            switch agentOptions(args["options"], for: file.members(of: config), ctx: ctx) {
+            case .success(let values): options = values
+            case .failure(let problem): return MCPToolSpec.textResult(problem.message, isError: true)
+            }
+            let started = runs.start(config, file: file, checkout: ctx.checkout, projectPath: ctx.projectPath, from: tab, byUser: false,
+                                     front: false, options: options)
             guard !started.isEmpty else { return MCPToolSpec.textResult("“\(config.name)” could not be started.", isError: true) }
             return MCPToolSpec.textResult("Started \(started.map(\.name).joined(separator: " and ")) in \(ctx.checkout). It runs in Clinic's Run pane; call read_run_output for its state and output.")
 
@@ -307,5 +313,72 @@ final class MCPToolService {
         default:
             return MCPToolSpec.textResult("Unknown tool \(name)", isError: true)
         }
+    }
+
+    // MARK: Run options (ADR-237)
+
+    private struct OptionProblem: Error { let message: String }
+
+    /// The options of `config` for `list_run_configurations`: one indented line each, with what it can
+    /// be and the value a run without `options` would use (the user's last).
+    private func optionLines(_ config: RunConfiguration, ctx: RunContext) -> String {
+        guard config.hasOptions, let runs = tabs?.runs else { return "" }
+        let current = runs.rememberedOptions(config, projectPath: ctx.projectPath)
+        return (config.options ?? []).map { option -> String in
+            let now = current[option.id].map { RunOptions.raw(option, $0) } ?? ""
+            let what: String = switch option.kind {
+            case .choice: "one of " + option.choices.map { "“\($0.label)” (`\($0.value)`)" }.joined(separator: ", ")
+            case .multi: "any of " + option.choices.map { "“\($0.label)” (`\($0.value)`)" }.joined(separator: ", ")
+            case .boolean: "true or false" + (option.ifTrue.map { ", true adds `\($0)`" } ?? "")
+            case .text: "any text, passed as one argument"
+            }
+            return "\n    - option `\(option.id)` (\(option.title)): \(what). Now `\(now)`."
+        }.joined()
+    }
+
+    /// `run`'s `options` argument checked against every member that takes options: an id no member has,
+    /// or a value that is not one of a choice's, is an error naming what is allowed. The user's last
+    /// values fill in the rest; nothing here is remembered for them.
+    private func agentOptions(_ raw: Any?, for members: [RunConfiguration], ctx: RunContext) -> Result<[String: [String: RunOptionValue]], OptionProblem> {
+        guard let runs = tabs?.runs else { return .success([:]) }
+        let given = raw as? [String: Any] ?? [:]
+        if raw != nil, raw as? [String: Any] == nil { return .failure(OptionProblem(message: "`options` is an object of option id → value.")) }
+        let withOptions = members.filter(\.hasOptions)
+        let known = Set(withOptions.flatMap { ($0.options ?? []).map(\.id) })
+        if let unknown = given.keys.sorted().first(where: { !known.contains($0) }) {
+            let list = known.isEmpty ? "it takes none" : "it takes " + known.sorted().map { "`\($0)`" }.joined(separator: ", ")
+            return .failure(OptionProblem(message: "No option `\(unknown)`: \(list)."))
+        }
+        var out: [String: [String: RunOptionValue]] = [:]
+        for member in withOptions {
+            var overrides: [String: RunOptionValue] = [:]
+            for option in member.options ?? [] {
+                guard let any = given[option.id] else { continue }
+                guard let value = Self.optionValue(any), let valid = RunOptions.validated(value, for: option) else {
+                    let allowed = option.kind == .choice || option.kind == .multi
+                        ? " It takes " + option.choices.map { "“\($0.label)”" }.joined(separator: ", ") + "." : ""
+                    return .failure(OptionProblem(message: "“\(any)” isn't a value for `\(option.id)`.\(allowed)"))
+                }
+                overrides[option.id] = valid
+            }
+            out[member.id] = RunOptions.values(for: member, remembered: runs.rememberedOptions(member, projectPath: ctx.projectPath),
+                                               overrides: overrides)
+        }
+        return .success(out)
+    }
+
+    /// A JSON value from the tool call as an option value. JSON booleans arrive as `NSNumber`s, told
+    /// apart from numbers by their CF type.
+    private static func optionValue(_ any: Any) -> RunOptionValue? {
+        if let n = any as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return .flag(n.boolValue) }
+            return .text(n.stringValue)
+        }
+        if let s = any as? String { return .text(s) }
+        if let a = any as? [Any] {
+            let strings = a.compactMap { ($0 as? String) ?? ($0 as? NSNumber)?.stringValue }
+            return strings.count == a.count ? .list(strings) : nil
+        }
+        return nil
     }
 }

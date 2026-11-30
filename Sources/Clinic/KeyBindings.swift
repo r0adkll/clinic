@@ -15,7 +15,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     case togglePanelVisibility, toggleFileTree, cycleMarkdownView, quickLookImage, copyGrillRound, nextPanelTab, previousPanelTab, closePanelTab, nextTab, previousTab
     /// Reading a diff (ADR-188): in the Diff panel and a pull request's Files tab.
     case nextDiffChange, previousDiffChange, nextDiffFile, previousDiffFile, markDiffFileViewed
-    case run, stopRun, chooseRunConfiguration
+    case run, stopRun, chooseRunConfiguration, runWithLastOptions
 
     var id: String { rawValue }
 
@@ -85,6 +85,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .run: "Run"
         case .stopRun: "Stop Run"
         case .chooseRunConfiguration: "Choose Run Configuration…"
+        case .runWithLastOptions: "Run with Last Options"
         }
     }
 
@@ -99,7 +100,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
              .terminalBeside, .newTerminalBeside, .diffBeside, .filesBeside, .mediaBeside, .grillBeside, .prBeside,
              .nextDiffChange, .previousDiffChange, .nextDiffFile, .previousDiffFile, .markDiffFileViewed: "Panel"
         case .nextTab, .previousTab, .nextSession, .previousSession, .nextOpenSession, .previousOpenSession: "Tabs"
-        case .run, .stopRun, .chooseRunConfiguration: "Run"
+        case .run, .stopRun, .chooseRunConfiguration, .runWithLastOptions: "Run"
         }
     }
 
@@ -184,6 +185,8 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .run: "cmd+r"
         case .stopRun: "cmd+ctrl+."
         case .chooseRunConfiguration: "cmd+ctrl+r"
+        // ADR-237. ⌥⌘R is Replay Session, so skipping the options sheet takes ⌃ as well.
+        case .runWithLastOptions: "cmd+opt+ctrl+r"
         }
         return s.flatMap(KeyChord.init(parsing:))
     }

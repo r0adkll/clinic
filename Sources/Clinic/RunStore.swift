@@ -40,10 +40,16 @@ final class Run: Identifiable {
     /// The tab this start came from, and whether the user started it (ADR-233): where the device's screen
     /// goes, and whether it may take the front of the session's area.
     @ObservationIgnored fileprivate var origin: (tabId: UUID, byUser: Bool)?
+    /// The option values this run started with (ADR-237). Restart and re-run after a turn reuse them.
+    fileprivate(set) var optionValues: [String: RunOptionValue] = [:]
+    /// The command as launched, its placeholders filled in; nil before the first launch.
+    fileprivate(set) var resolvedCommand: String?
 
     nonisolated var id: RunKey { key }
     var name: String { config.name }
-    var command: String { config.command ?? "" }
+    var command: String { resolvedCommand ?? config.command ?? "" }
+    /// `Screen: Shop · Autoplay`: what this run's options were, for the pane header.
+    var optionSummary: String? { config.hasOptions ? RunOptions.summary(config, values: optionValues) : nil }
 
     fileprivate init(key: RunKey, projectPath: String, config: RunConfiguration) {
         self.key = key; self.projectPath = projectPath; self.config = config
@@ -219,6 +225,20 @@ final class RunStore {
         sessions.update { $0.runSelectionByProject[projectPath] = id }
     }
 
+    // MARK: Options (ADR-237)
+
+    /// The values the Run sheet opens with for a configuration: the last ones picked in this project,
+    /// made valid against the file as it is now.
+    func rememberedOptions(_ config: RunConfiguration, projectPath: String) -> [String: RunOptionValue] {
+        RunOptions.values(for: config, remembered: sessions.state.runOptionsByProject[projectPath]?[config.id] ?? [:])
+    }
+
+    /// Records the values the user ran with. Agents' values never come through here (ADR-237).
+    func rememberOptions(_ values: [String: RunOptionValue], for config: RunConfiguration, projectPath: String) {
+        guard config.hasOptions, sessions.state.runOptionsByProject[projectPath]?[config.id] != values else { return }
+        sessions.update { $0.runOptionsByProject[projectPath, default: [:]][config.id] = values }
+    }
+
     // MARK: Trust (ADR-122)
 
     /// True when every command the configuration would start has been run or saved by the user.
@@ -249,15 +269,16 @@ final class RunStore {
 
     /// Starts a configuration (restarting it when it is already going) in `checkout`. A compound starts
     /// each member. `byUser` marks a run from the UI, which trusts its commands; `tab` is where its pane
-    /// opens, fronted when `front`.
+    /// opens, fronted when `front`. `options` holds each member's option values by configuration id; a
+    /// member without an entry keeps its current run's values, or else the remembered ones (ADR-237).
     @discardableResult
     func start(_ config: RunConfiguration, file: RunConfigurationFile?, checkout: String, projectPath: String,
-               from tab: Tab?, byUser: Bool, front: Bool = true) -> [Run] {
+               from tab: Tab?, byUser: Bool, front: Bool = true, options: [String: [String: RunOptionValue]] = [:]) -> [Run] {
         let members = file?.members(of: config) ?? (config.isCompound ? [] : [config])
         if byUser { trust(members) }
         var started: [Run] = []
         for (i, member) in members.enumerated() where member.isRunnable {
-            guard let run = start(member, checkout: checkout, projectPath: projectPath) else { continue }
+            guard let run = start(member, checkout: checkout, projectPath: projectPath, options: options[member.id]) else { continue }
             run.origin = tab.map { ($0.id, front) }
             started.append(run)
             if let tab { tabs?.openRunPane(run.key, in: tab, front: front && i == 0) }
@@ -265,10 +286,11 @@ final class RunStore {
         return started
     }
 
-    private func start(_ config: RunConfiguration, checkout: String, projectPath: String) -> Run? {
+    private func start(_ config: RunConfiguration, checkout: String, projectPath: String, options: [String: RunOptionValue]?) -> Run? {
         let key = RunKey(checkout: checkout, configId: config.id)
         if let existing = runs[key] {
             existing.config = config
+            existing.optionValues = RunOptions.values(for: config, remembered: options ?? existing.optionValues)
             if existing.status.isRunning {
                 existing.restartWhenExited = true
                 stop(existing)
@@ -278,6 +300,7 @@ final class RunStore {
             return existing
         }
         let run = Run(key: key, projectPath: projectPath, config: config)
+        run.optionValues = options.map { RunOptions.values(for: config, remembered: $0) } ?? rememberedOptions(config, projectPath: projectPath)
         runs[key] = run
         guard begin(run) else { runs[key] = nil; return nil }
         return run
@@ -344,7 +367,9 @@ final class RunStore {
 
     @discardableResult
     private func launch(_ run: Run, extraEnvironment: [String: String] = [:]) -> Bool {
-        guard let runtime = tabs?.runtime, let command = run.config.command else { return false }
+        guard let runtime = tabs?.runtime, run.config.command != nil else { return false }
+        let shell = RunLaunch.userShell
+        let command = RunOptions.resolve(run.config, values: run.optionValues, shell: shell)
         let directory = RunCheckout.workingDirectory(for: run.config, checkout: run.key.checkout)
         guard FileManager.default.fileExists(atPath: directory) else {
             tabs?.lastSurfaceError = "\(run.name) runs in \(TabFooter.abbreviate(directory)), which does not exist."
@@ -354,8 +379,10 @@ final class RunStore {
         try? FileManager.default.createDirectory(at: Self.statusDirectory, withIntermediateDirectories: true)
         var options = GhosttySurfaceOptions()
         options.workingDirectory = directory
-        options.command = RunLaunch.surfaceCommand(shell: RunLaunch.userShell, command: command, statusFile: statusFile)
-        options.environment = RunLaunch.environment(for: run.config).merging(extraEnvironment) { _, device in device }
+        options.command = RunLaunch.surfaceCommand(shell: shell, command: command, statusFile: statusFile)
+        options.environment = RunLaunch.environment(for: run.config)
+            .merging(RunOptions.environment(run.config, values: run.optionValues)) { _, option in option }
+            .merging(extraEnvironment) { _, device in device }
         do {
             let surface = try GhosttySurfaceView(runtime: runtime, options: options)
             surface.delegate = self
@@ -363,6 +390,7 @@ final class RunStore {
             run.surface = surface
             if let previous = run.statusFile { try? FileManager.default.removeItem(atPath: previous) }
             run.statusFile = statusFile
+            run.resolvedCommand = command
             run.retainedOutput = nil
             run.problem = nil
             if run.config.device == nil { run.device = nil }

@@ -421,7 +421,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         // `-ClinicRunOnLaunch <id>[,<id>…]` (ADR-122): once the launch tab exists, run these configurations
-        // in its checkout, a second apart. `-ClinicRunSheetOnLaunch edit|import|choose` opens a Run sheet
+        // in its checkout, a second apart. `-ClinicRunSheetOnLaunch edit|import|choose|options` opens a Run sheet
         // instead of (or after) them. Both stand in for clicks a smoke run cannot make.
         let runIds = UserDefaults.standard.string(forKey: "ClinicRunOnLaunch") ?? ""
         let runSheet = UserDefaults.standard.string(forKey: "ClinicRunSheetOnLaunch") ?? ""
@@ -436,7 +436,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     if let config = ctx.file?.configuration(String(id)) { tabs.run(config, in: ctx) }
                     try? await Task.sleep(for: .seconds(1))
                 }
-                let mode: RunSheetRequest.Mode? = switch runSheet { case "edit": .edit; case "import": .importIDE; case "choose": .choose; default: nil }
+                let selected = tabs.runs.selectedConfiguration(projectPath: ctx.projectPath, in: ctx.file)
+                let mode: RunSheetRequest.Mode? = switch runSheet {
+                case "edit": .edit; case "import": .importIDE; case "choose": .choose
+                case "options": selected.map { .options(configId: $0.id) }
+                default: nil
+                }
                 if let mode { try? await Task.sleep(for: .seconds(1)); tabs.showRunSheet(mode, context: tabs.runContext() ?? ctx) }
                 // `-ClinicSelectRunAfterLaunch <id>[,<id>…]` (ADR-124): switch what ⌘R runs every few
                 // seconds, so one smoke run can be photographed with and without a device capsule.
